@@ -10,8 +10,28 @@ android {
         applicationId 'com.freelander.touchpad'
         minSdk 17
         targetSdk 28
-        versionCode 3
-        versionName '0.2.0'
+        versionCode 4
+        versionName '0.2.1'
+    }
+
+    signingConfigs {
+        release {
+            // Supplied by GitHub Actions Secrets. Keep the keystore outside Git.
+            storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: "${rootDir}/missing-release-key.jks")
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: ''
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: ''
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: ''
+            // v1 is needed for Android 4.2.2 (API 17).
+            v1SigningEnabled true
+            v2SigningEnabled true
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
     }
 
     compileOptions {

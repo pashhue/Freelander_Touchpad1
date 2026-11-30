@@ -1,0 +1,78 @@
+FREELANDER TOUCHPAD: ПОСТОЯННАЯ ПОДПИСЬ APK
+
+Зачем это нужно
+---------------
+Раньше GitHub Actions собирал debug APK. На каждом запуске runner мог создавать новый временный debug-ключ, поэтому Android не разрешал обновлять уже установленное приложение. Теперь проект собирает release APK с одним постоянным keystore.
+
+1. Создать keystore на Windows
+------------------------------
+Установите JDK 17, если команда keytool ещё не доступна. Проверьте в PowerShell:
+
+    keytool -version
+
+Создайте папку вне Git-репозитория и выполните:
+
+    New-Item -ItemType Directory -Force D:\Freelander-Keys
+    Set-Location D:\Freelander-Keys
+    keytool -genkeypair -v -keystore freelander-touchpad-release.jks -alias freelander-touchpad -keyalg RSA -keysize 2048 -validity 10000
+
+Задайте надёжный пароль и сохраните его. Запомните alias: freelander-touchpad. Пароль хранилища и ключа можно сделать одинаковым. Не отправляйте их в чат и не добавляйте .jks в репозиторий.
+
+2. Скопировать Base64 keystore
+------------------------------
+В PowerShell выполните:
+
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes('D:\Freelander-Keys\freelander-touchpad-release.jks')) | Set-Clipboard
+
+Значение попадёт в буфер обмена. Не публикуйте его: оно даёт доступ к ключу подписи.
+
+3. Создать четыре GitHub Secrets
+--------------------------------
+Откройте репозиторий GitHub: Settings -> Secrets and variables -> Actions -> New repository secret.
+
+Создайте четыре Repository secrets с точными именами:
+
+ANDROID_KEYSTORE_BASE64     Base64 из буфера обмена
+ANDROID_KEYSTORE_PASSWORD   пароль keystore
+ANDROID_KEY_ALIAS           freelander-touchpad
+ANDROID_KEY_PASSWORD        пароль ключа
+
+4. Обновить файлы проекта
+-------------------------
+Распакуйте патч в корень локального Git-репозитория, согласившись заменить app/build.gradle и .github/workflows/build.yml. Убедитесь, что файлы лежат по путям app/build.gradle и .github/workflows/build.yml относительно корня репозитория.
+
+В GitHub Desktop сделайте Commit с описанием:
+
+    Configure persistent APK signing
+
+Затем нажмите Push origin.
+
+5. Собрать APK
+--------------
+На GitHub откройте Actions -> Build Freelander Touchpad APK. Дождитесь зелёного статуса. В Artifacts скачайте Freelander-Touchpad-release и извлеките app-release.apk.
+
+6. Один раз перейти со старой подписи
+------------------------------------
+Старое приложение подписано другим ключом. Один раз удалите старую установку:
+
+    & "C:\platform-tools\platform-tools\adb.exe" uninstall com.freelander.touchpad
+
+Затем установите новый APK, указав фактический путь:
+
+    & "C:\platform-tools\platform-tools\adb.exe" install "D:\путь\к\app-release.apk"
+
+При удалении сбросятся данные приложения. После установки откройте Freelander Touchpad и проверьте его работу.
+
+7. Все следующие обновления
+---------------------------
+Не пересоздавайте keystore. Храните .jks в двух безопасных местах вне репозитория и не теряйте пароли. Следующие APK будут подписываться тем же ключом и устанавливаться поверх предыдущей версии:
+
+    & "C:\platform-tools\platform-tools\adb.exe" install -r "D:\путь\к\app-release.apk"
+
+Перед каждой следующей версией увеличивайте versionCode в app/build.gradle. Он должен быть выше предыдущего. versionName меняется для отображения версии пользователю.
+
+ВАЖНО
+-----
+- Не коммитьте .jks, Base64 ключа или пароли в GitHub.
+- Не пересоздавайте ключ после настройки.
+- Если ключ будет потерян, обновлять установленную версию с новой подписью нельзя: потребуется удалить приложение и установить заново с новым ключом.
