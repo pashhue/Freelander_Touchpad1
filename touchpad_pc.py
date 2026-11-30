@@ -24,6 +24,14 @@ MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_WHEEL = 0x0800
 
+KEYEVENTF_KEYUP = 0x0002
+VK_CONTROL = 0x11
+VK_MENU = 0x12
+VK_SHIFT = 0x10
+VK_LEFT = 0x25
+VK_RIGHT = 0x27
+VK_TAB = 0x09
+
 BUTTON_FLAGS = {
     1: (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
     2: (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
@@ -38,6 +46,9 @@ def find_adb() -> str | None:
         shutil.which("adb"),
         str(Path(__file__).resolve().parent / "platform-tools" / "adb.exe"),
         str(Path(__file__).resolve().parent / "adb.exe"),
+        r"C:\platform-tools\platform-tools\adb.exe",
+        r"C:\platform-tools\adb.exe",
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / "adb.exe"),
     ]
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
@@ -121,6 +132,27 @@ def send_mouse_event(user32, flags: int, dx: int = 0, dy: int = 0, data: int = 0
     )
 
 
+def tap_key_combo(user32, keys: tuple[int, ...]) -> None:
+    """Press a short key combination and release all keys in reverse order."""
+    pressed: list[int] = []
+    try:
+        for key in keys:
+            user32.keybd_event(key, 0, 0, 0)
+            pressed.append(key)
+    finally:
+        for key in reversed(pressed):
+            user32.keybd_event(key, 0, KEYEVENTF_KEYUP, 0)
+
+
+def send_zoom(user32, delta: int) -> None:
+    """Send Ctrl+wheel, a widely supported zoom gesture on Windows apps."""
+    user32.keybd_event(VK_CONTROL, 0, 0, 0)
+    try:
+        send_mouse_event(user32, MOUSEEVENTF_WHEEL, data=delta)
+    finally:
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+
+
 def process_command(user32, line: str) -> None:
     parts = line.strip().split()
     if not parts:
@@ -145,6 +177,25 @@ def process_command(user32, line: str) -> None:
             flags = BUTTON_FLAGS.get(button)
             if flags:
                 send_mouse_event(user32, flags[0] if is_down else flags[1])
+
+        elif command == "Z" and len(parts) == 2:
+            delta = max(-1200, min(1200, int(parts[1])))
+            if delta:
+                send_zoom(user32, delta)
+
+        elif command == "N" and len(parts) == 2:
+            direction = parts[1].upper()
+            if direction == "BACK":
+                tap_key_combo(user32, (VK_MENU, VK_LEFT))
+            elif direction == "FORWARD":
+                tap_key_combo(user32, (VK_MENU, VK_RIGHT))
+
+        elif command == "T" and len(parts) == 2:
+            direction = parts[1].upper()
+            if direction == "NEXT":
+                tap_key_combo(user32, (VK_CONTROL, VK_TAB))
+            elif direction == "PREV":
+                tap_key_combo(user32, (VK_CONTROL, VK_SHIFT, VK_TAB))
 
         # PONG is the tablet's response to our connection keepalive.
     except (ValueError, OverflowError):
@@ -172,6 +223,13 @@ def run_bridge(connection: socket.socket) -> None:
         ctypes.c_size_t,
     )
     user32.mouse_event.restype = None
+    user32.keybd_event.argtypes = (
+        wintypes.BYTE,
+        wintypes.BYTE,
+        wintypes.DWORD,
+        ctypes.c_size_t,
+    )
+    user32.keybd_event.restype = None
 
     buffer = b""
     next_ping = 0.0

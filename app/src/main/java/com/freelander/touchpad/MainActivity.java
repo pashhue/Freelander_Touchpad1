@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.os.Bundle;
+import android.os.Handler;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -119,11 +120,12 @@ public class MainActivity extends Activity {
         root.addView(buttons, new LinearLayout.LayoutParams(-1, dp(54)));
 
         TextView hint = new TextView(this);
-        hint.setText("1 палец: курсор и клик   ·   2 пальца: прокрутка   ·   долгое удержание: перетаскивание");
+        hint.setText("1 палец: курсор и клик  ·  2: прокрутка, масштаб, назад/вперёд  ·  3: вкладки  ·  2 касания: ПКМ");
         hint.setTextColor(COLOR_MUTED);
-        hint.setTextSize(10);
+        hint.setTextSize(9);
+        hint.setMaxLines(2);
         hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, dp(24));
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, dp(30));
         hintParams.topMargin = dp(3);
         root.addView(hint, hintParams);
 
@@ -185,26 +187,75 @@ public class MainActivity extends Activity {
     }
 
     private class TouchSurface extends View {
+        private static final int MODE_IDLE = 0;
+        private static final int MODE_ONE_FINGER = 1;
+        private static final int MODE_TWO_FINGERS = 2;
+        private static final int MODE_THREE_FINGERS = 3;
+
+        private static final int TWO_PENDING = 0;
+        private static final int TWO_SCROLL = 1;
+        private static final int TWO_PINCH = 2;
+        private static final int TWO_HORIZONTAL_SWIPE = 3;
+
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float touchSlop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+        private final float pinchSlop = dp(10);
+        private final Handler touchHandler = new Handler();
+        private final Runnable armLongPress = new Runnable() {
+            @Override
+            public void run() {
+                // Drag starts only after a stationary long press followed by movement.
+                if (fingerDown && gestureMode == MODE_ONE_FINGER && !moved) {
+                    longPressReady = true;
+                }
+            }
+        };
+
         private float sensitivity = 1.8f;
+
+        // One-finger cursor / drag state.
         private float lastX;
         private float lastY;
         private float downX;
         private float downY;
-        private float lastScrollY;
-        private float scrollAccumulator;
         private float movementRemainderX;
         private float movementRemainderY;
         private long downTime;
         private boolean moved;
         private boolean dragging;
-        private int gestureMode; // 1 = one finger, 2 = two-finger scroll
+        private boolean fingerDown;
+        private boolean longPressReady;
+
+        // Multi-touch state. Pointer IDs are retained so pointer order does not matter.
+        private int gestureMode = MODE_IDLE;
+        private int pointerA = -1;
+        private int pointerB = -1;
+        private int twoFingerMode = TWO_PENDING;
+        private float twoStartCenterX;
+        private float twoStartCenterY;
+        private float twoLastCenterX;
+        private float twoLastCenterY;
+        private float twoStartDistance;
+        private float twoLastDistance;
+        private float scrollAccumulator;
+        private float zoomAccumulator;
+        private boolean twoFingerTapCandidate;
+        private long multiGestureStartTime;
+        private float multiTotalX;
+        private float multiTotalY;
+
+        // Three-finger swipe state.
+        private float threeStartCenterX;
+        private float threeStartCenterY;
+        private float threeLastCenterX;
+        private float threeLastCenterY;
+        private boolean threeFingerMoved;
 
         TouchSurface() {
             super(MainActivity.this);
             setBackgroundColor(COLOR_PAD);
             setFocusable(true);
+            setClickable(true);
         }
 
         void setSensitivity(float value) {
@@ -237,97 +288,323 @@ public class MainActivity extends Activity {
             canvas.drawText("СЕНСОРНАЯ ОБЛАСТЬ", cx, cy + dp(18), paint);
             paint.setColor(COLOR_MUTED);
             paint.setTextSize(dp(11));
-            canvas.drawText("Проводите пальцем, чтобы двигать курсор", cx, cy + dp(42), paint);
+            canvas.drawText("1 палец: курсор  ·  2 пальца: жесты", cx, cy + dp(42), paint);
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            int action = event.getActionMasked();
+            final int action = event.getActionMasked();
+
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
-                    gestureMode = 1;
-                    downX = lastX = event.getX(0);
-                    downY = lastY = event.getY(0);
-                    downTime = event.getEventTime();
-                    moved = false;
-                    dragging = false;
-                    scrollAccumulator = 0f;
-                    movementRemainderX = 0f;
-                    movementRemainderY = 0f;
+                    beginSingleFinger(event);
                     return true;
 
                 case MotionEvent.ACTION_POINTER_DOWN:
-                    if (event.getPointerCount() >= 2) {
-                        gestureMode = 2;
-                        lastScrollY = (event.getY(0) + event.getY(1)) / 2f;
-                        scrollAccumulator = 0f;
-                        moved = true;
+                    if (event.getPointerCount() == 2) {
+                        beginTwoFingerGesture(event);
+                    } else if (event.getPointerCount() == 3) {
+                        beginThreeFingerGesture(event);
+                    } else {
+                        cancelCurrentGesture();
+                        gestureMode = MODE_IDLE;
                     }
                     return true;
 
                 case MotionEvent.ACTION_MOVE:
-                    if (gestureMode == 2 && event.getPointerCount() >= 2) {
-                        float currentY = (event.getY(0) + event.getY(1)) / 2f;
-                        float dy = currentY - lastScrollY;
-                        lastScrollY = currentY;
-                        scrollAccumulator += -dy * 3.0f;
-                        while (scrollAccumulator >= 120f) {
-                            if (server != null) server.scroll(120);
-                            scrollAccumulator -= 120f;
-                        }
-                        while (scrollAccumulator <= -120f) {
-                            if (server != null) server.scroll(-120);
-                            scrollAccumulator += 120f;
-                        }
-                    } else if (gestureMode == 1 && event.getPointerCount() == 1) {
-                        float x = event.getX(0);
-                        float y = event.getY(0);
-                        float totalX = x - downX;
-                        float totalY = y - downY;
-                        if (!moved && (Math.abs(totalX) > touchSlop || Math.abs(totalY) > touchSlop)) {
-                            moved = true;
-                        }
-
-                        long heldMs = event.getEventTime() - downTime;
-                        if (!dragging && heldMs >= 450 && moved) {
-                            dragging = true;
-                            if (server != null) server.button(1, true);
-                        }
-
-                        if (moved) {
-                            float scaledX = (x - lastX) * sensitivity + movementRemainderX;
-                            float scaledY = (y - lastY) * sensitivity + movementRemainderY;
-                            int dx = Math.round(scaledX);
-                            int dy = Math.round(scaledY);
-                            movementRemainderX = scaledX - dx;
-                            movementRemainderY = scaledY - dy;
-                            if (server != null) server.move(dx, dy);
-                        }
-                        lastX = x;
-                        lastY = y;
+                    if (gestureMode == MODE_ONE_FINGER && event.getPointerCount() == 1) {
+                        handleSingleFingerMove(event);
+                    } else if (gestureMode == MODE_TWO_FINGERS && event.getPointerCount() >= 2) {
+                        handleTwoFingerMove(event);
+                    } else if (gestureMode == MODE_THREE_FINGERS && event.getPointerCount() >= 3) {
+                        handleThreeFingerMove(event);
                     }
                     return true;
 
                 case MotionEvent.ACTION_POINTER_UP:
+                    if (gestureMode == MODE_TWO_FINGERS && event.getPointerCount() == 2) {
+                        finishTwoFingerGesture(event.getEventTime());
+                    } else if (gestureMode == MODE_THREE_FINGERS && event.getPointerCount() == 3) {
+                        finishThreeFingerGesture();
+                    }
                     return true;
 
                 case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    if (dragging) {
-                        if (server != null) server.button(1, false);
-                    } else if (action == MotionEvent.ACTION_UP && gestureMode == 1 && !moved && (event.getEventTime() - downTime) < 450) {
-                        if (server != null) {
-                            server.button(1, true);
-                            server.button(1, false);
-                        }
-                        performClick();
+                    if (gestureMode == MODE_ONE_FINGER) {
+                        finishSingleFinger(event);
                     }
-                    gestureMode = 0;
-                    dragging = false;
-                    moved = false;
+                    resetGestureState();
+                    return true;
+
+                case MotionEvent.ACTION_CANCEL:
+                    cancelCurrentGesture();
+                    resetGestureState();
                     return true;
             }
             return true;
+        }
+
+        private void beginSingleFinger(MotionEvent event) {
+            touchHandler.removeCallbacks(armLongPress);
+            gestureMode = MODE_ONE_FINGER;
+            fingerDown = true;
+            longPressReady = false;
+            downX = lastX = event.getX(0);
+            downY = lastY = event.getY(0);
+            downTime = event.getEventTime();
+            moved = false;
+            dragging = false;
+            movementRemainderX = 0f;
+            movementRemainderY = 0f;
+            touchHandler.postDelayed(armLongPress, ViewConfiguration.getLongPressTimeout());
+        }
+
+        private void handleSingleFingerMove(MotionEvent event) {
+            float x = event.getX(0);
+            float y = event.getY(0);
+            float totalX = x - downX;
+            float totalY = y - downY;
+
+            if (!moved && (Math.abs(totalX) > touchSlop || Math.abs(totalY) > touchSlop)) {
+                moved = true;
+                touchHandler.removeCallbacks(armLongPress);
+                if (longPressReady && !dragging) {
+                    dragging = true;
+                    if (server != null) server.button(1, true);
+                }
+            }
+
+            if (moved) {
+                float scaledX = (x - lastX) * sensitivity + movementRemainderX;
+                float scaledY = (y - lastY) * sensitivity + movementRemainderY;
+                int dx = Math.round(scaledX);
+                int dy = Math.round(scaledY);
+                movementRemainderX = scaledX - dx;
+                movementRemainderY = scaledY - dy;
+                if (server != null) server.move(dx, dy);
+            }
+            lastX = x;
+            lastY = y;
+        }
+
+        private void finishSingleFinger(MotionEvent event) {
+            touchHandler.removeCallbacks(armLongPress);
+            fingerDown = false;
+            if (dragging) {
+                if (server != null) server.button(1, false);
+            } else if (event.getEventTime() - downTime < ViewConfiguration.getLongPressTimeout()
+                    && !moved) {
+                if (server != null) {
+                    server.button(1, true);
+                    server.button(1, false);
+                }
+                performClick();
+            }
+        }
+
+        private void beginTwoFingerGesture(MotionEvent event) {
+            touchHandler.removeCallbacks(armLongPress);
+            releaseDragIfNeeded();
+            fingerDown = false;
+            gestureMode = MODE_TWO_FINGERS;
+            twoFingerMode = TWO_PENDING;
+            pointerA = event.getPointerId(0);
+            pointerB = event.getPointerId(1);
+
+            float x1 = event.getX(0);
+            float y1 = event.getY(0);
+            float x2 = event.getX(1);
+            float y2 = event.getY(1);
+            twoStartCenterX = twoLastCenterX = (x1 + x2) / 2f;
+            twoStartCenterY = twoLastCenterY = (y1 + y2) / 2f;
+            twoStartDistance = twoLastDistance = distance(x1, y1, x2, y2);
+            multiGestureStartTime = event.getEventTime();
+            multiTotalX = 0f;
+            multiTotalY = 0f;
+            scrollAccumulator = 0f;
+            zoomAccumulator = 0f;
+            twoFingerTapCandidate = true;
+        }
+
+        private void handleTwoFingerMove(MotionEvent event) {
+            int indexA = event.findPointerIndex(pointerA);
+            int indexB = event.findPointerIndex(pointerB);
+            if (indexA < 0 || indexB < 0) return;
+
+            float x1 = event.getX(indexA);
+            float y1 = event.getY(indexA);
+            float x2 = event.getX(indexB);
+            float y2 = event.getY(indexB);
+            float centerX = (x1 + x2) / 2f;
+            float centerY = (y1 + y2) / 2f;
+            float currentDistance = distance(x1, y1, x2, y2);
+            multiTotalX = centerX - twoStartCenterX;
+            multiTotalY = centerY - twoStartCenterY;
+
+            float centerTravel = (float) Math.sqrt(multiTotalX * multiTotalX + multiTotalY * multiTotalY);
+            float pinchChange = currentDistance - twoStartDistance;
+
+            if (twoFingerMode == TWO_PENDING) {
+                // A pinch changes the distance between the contacts; scrolling/swiping
+                // mainly translates their centre. Compare both to avoid false zooms.
+                if (Math.abs(pinchChange) > pinchSlop && Math.abs(pinchChange) > centerTravel * 0.70f) {
+                    twoFingerMode = TWO_PINCH;
+                    twoFingerTapCandidate = false;
+                    applyPinchDelta(pinchChange);
+                } else if (centerTravel > touchSlop * 1.5f) {
+                    if (Math.abs(multiTotalX) > Math.abs(multiTotalY) * 1.20f) {
+                        twoFingerMode = TWO_HORIZONTAL_SWIPE;
+                        twoFingerTapCandidate = false;
+                    } else if (Math.abs(multiTotalY) > Math.abs(multiTotalX) * 1.15f) {
+                        twoFingerMode = TWO_SCROLL;
+                        twoFingerTapCandidate = false;
+                        applyScrollDelta(centerY - twoLastCenterY);
+                    }
+                }
+            } else if (twoFingerMode == TWO_SCROLL) {
+                applyScrollDelta(centerY - twoLastCenterY);
+            } else if (twoFingerMode == TWO_PINCH) {
+                applyPinchDelta(currentDistance - twoLastDistance);
+            }
+
+            if (centerTravel > touchSlop * 1.2f || Math.abs(pinchChange) > pinchSlop) {
+                twoFingerTapCandidate = false;
+            }
+            twoLastCenterX = centerX;
+            twoLastCenterY = centerY;
+            twoLastDistance = currentDistance;
+        }
+
+        private void applyScrollDelta(float deltaY) {
+            scrollAccumulator += -deltaY * 3.0f;
+            while (scrollAccumulator >= 120f) {
+                if (server != null) server.scroll(120);
+                scrollAccumulator -= 120f;
+            }
+            while (scrollAccumulator <= -120f) {
+                if (server != null) server.scroll(-120);
+                scrollAccumulator += 120f;
+            }
+        }
+
+        private void applyPinchDelta(float deltaDistance) {
+            // Ctrl + mouse wheel is understood by browsers, document viewers and many apps.
+            zoomAccumulator += deltaDistance * 4.0f;
+            while (zoomAccumulator >= 120f) {
+                if (server != null) server.zoom(120);
+                zoomAccumulator -= 120f;
+            }
+            while (zoomAccumulator <= -120f) {
+                if (server != null) server.zoom(-120);
+                zoomAccumulator += 120f;
+            }
+        }
+
+        private void finishTwoFingerGesture(long eventTime) {
+            if (twoFingerMode == TWO_HORIZONTAL_SWIPE) {
+                float threshold = Math.max(dp(70), getWidth() * 0.16f);
+                if (Math.abs(multiTotalX) >= threshold && Math.abs(multiTotalX) > Math.abs(multiTotalY) * 1.20f) {
+                    // Swipe right = browser/document back; swipe left = forward.
+                    if (server != null) server.navigateBack(multiTotalX > 0f);
+                }
+            } else if (twoFingerMode == TWO_PENDING && twoFingerTapCandidate
+                    && eventTime - multiGestureStartTime <= 350L) {
+                // A two-finger tap behaves like a right mouse click.
+                if (server != null) {
+                    server.button(2, true);
+                    server.button(2, false);
+                }
+                performClick();
+            }
+            gestureMode = MODE_IDLE;
+            pointerA = -1;
+            pointerB = -1;
+            twoFingerTapCandidate = false;
+        }
+
+        private void beginThreeFingerGesture(MotionEvent event) {
+            touchHandler.removeCallbacks(armLongPress);
+            releaseDragIfNeeded();
+            fingerDown = false;
+            gestureMode = MODE_THREE_FINGERS;
+            threeStartCenterX = threeLastCenterX = averageX(event, 3);
+            threeStartCenterY = threeLastCenterY = averageY(event, 3);
+            multiGestureStartTime = event.getEventTime();
+            multiTotalX = 0f;
+            multiTotalY = 0f;
+            threeFingerMoved = false;
+        }
+
+        private void handleThreeFingerMove(MotionEvent event) {
+            float centerX = averageX(event, 3);
+            float centerY = averageY(event, 3);
+            multiTotalX = centerX - threeStartCenterX;
+            multiTotalY = centerY - threeStartCenterY;
+            float travel = (float) Math.sqrt(multiTotalX * multiTotalX + multiTotalY * multiTotalY);
+            if (travel > touchSlop * 1.5f) threeFingerMoved = true;
+            threeLastCenterX = centerX;
+            threeLastCenterY = centerY;
+        }
+
+        private void finishThreeFingerGesture() {
+            float threshold = Math.max(dp(75), getWidth() * 0.17f);
+            if (threeFingerMoved && Math.abs(multiTotalX) >= threshold
+                    && Math.abs(multiTotalX) > Math.abs(multiTotalY) * 1.20f) {
+                // Swipe left = next tab; swipe right = previous tab.
+                if (server != null) server.switchTab(multiTotalX < 0f);
+            }
+            gestureMode = MODE_IDLE;
+        }
+
+        private float averageX(MotionEvent event, int count) {
+            float total = 0f;
+            int n = Math.min(count, event.getPointerCount());
+            for (int i = 0; i < n; i++) total += event.getX(i);
+            return n == 0 ? 0f : total / n;
+        }
+
+        private float averageY(MotionEvent event, int count) {
+            float total = 0f;
+            int n = Math.min(count, event.getPointerCount());
+            for (int i = 0; i < n; i++) total += event.getY(i);
+            return n == 0 ? 0f : total / n;
+        }
+
+        private float distance(float x1, float y1, float x2, float y2) {
+            float dx = x2 - x1;
+            float dy = y2 - y1;
+            return (float) Math.sqrt(dx * dx + dy * dy);
+        }
+
+        private void releaseDragIfNeeded() {
+            if (dragging && server != null) server.button(1, false);
+            dragging = false;
+        }
+
+        private void cancelCurrentGesture() {
+            touchHandler.removeCallbacks(armLongPress);
+            fingerDown = false;
+            releaseDragIfNeeded();
+        }
+
+        private void resetGestureState() {
+            touchHandler.removeCallbacks(armLongPress);
+            fingerDown = false;
+            gestureMode = MODE_IDLE;
+            pointerA = -1;
+            pointerB = -1;
+            moved = false;
+            dragging = false;
+            longPressReady = false;
+            twoFingerTapCandidate = false;
+            twoFingerMode = TWO_PENDING;
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            cancelCurrentGesture();
+            resetGestureState();
+            super.onDetachedFromWindow();
         }
 
         @Override

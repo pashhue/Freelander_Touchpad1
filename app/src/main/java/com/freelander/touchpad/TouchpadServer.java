@@ -107,6 +107,22 @@ public final class TouchpadServer {
         sendLine("B " + button + " " + (down ? 1 : 0));
     }
 
+    /** Ctrl + mouse wheel: positive delta zooms in, negative zooms out. */
+    public void zoom(int delta) {
+        if (delta == 0) return;
+        sendLine("Z " + delta);
+    }
+
+    /** Browser/document navigation: true = back, false = forward. */
+    public void navigateBack(boolean back) {
+        sendLine("N " + (back ? "BACK" : "FORWARD"));
+    }
+
+    /** Switch the active tab: true = next, false = previous. */
+    public void switchTab(boolean next) {
+        sendLine("T " + (next ? "NEXT" : "PREV"));
+    }
+
     private synchronized void sendLine(String line) {
         if (clientWriter == null) return;
         try {
